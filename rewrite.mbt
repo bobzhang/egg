@@ -1,9 +1,9 @@
 ///|
-pub struct Rewrite[Op] {
-  priv name : String
-  priv left : Pattern[Op]
-  priv right : Pattern[Op]
-  priv condition : (EGraph[Op], Map[String, Int32]) -> Bool
+struct Rewrite[Op] {
+  name : String
+  left : Pattern[Op]
+  right : Pattern[Op]
+  condition : (EGraph[Op], Map[String, Int32]) -> Bool
 }
 
 ///|

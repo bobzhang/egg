@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "bobzhang/egg"
 
 import {
@@ -24,9 +24,7 @@ pub(all) struct AnalysisResult[Data] {
   iterations : Int32
 }
 
-pub struct EGraph[Op] {
-  // private fields
-}
+type EGraph[Op]
 pub fn[Op : Eq + Hash] EGraph::EGraph() -> Self[Op]
 pub fn[Op : Eq + Hash] EGraph::add(Self[Op], Node[Op]) -> Int32
 pub fn[Op : Eq + Hash] EGraph::add_expr(Self[Op], Expr[Op]) -> Int32
@@ -46,9 +44,7 @@ pub fn[Op : Eq + Hash] EGraph::run(Self[Op], Array[Rewrite[Op]], iteration_limit
 pub fn[Op] EGraph::total_size(Self[Op]) -> Int32
 pub fn[Op] EGraph::union(Self[Op], Int32, Int32) -> Bool
 
-pub struct Expr[Op] {
-  // private fields
-}
+type Expr[Op]
 pub fn[Op] Expr::Expr() -> Self[Op]
 pub fn[Op] Expr::add(Self[Op], Node[Op]) -> Int32
 pub fn[Op] Expr::length(Self[Op]) -> Int32
@@ -93,9 +89,7 @@ pub fn Pattern::parse(String) -> Self[String] raise ParseError
 pub fn[Op : Eq + Hash] Pattern::search(Self[Op], EGraph[Op], limit? : Int32, steps? : Int32, eclass? : Int32) -> SearchResult
 pub fn[Op] Pattern::variables(Self[Op]) -> Array[String]
 
-pub struct Rewrite[Op] {
-  // private fields
-}
+type Rewrite[Op]
 pub fn[Op] Rewrite::Rewrite(String, Pattern[Op], Pattern[Op], condition? : (EGraph[Op], Map[String, Int32]) -> Bool) -> Self[Op] raise ParseError
 pub fn[Op] Rewrite::name(Self[Op]) -> String
 pub fn Rewrite::parse(String, String, String) -> Self[String] raise ParseError
