@@ -24,6 +24,7 @@ jobs:
       - run: moon test --target all
       - run: moon run cmd/demo
       - name: Verify generated API
+        if: matrix.moonbit == 'pre-release'
         run: |
           moon info
           git diff --exit-code
