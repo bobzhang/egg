@@ -101,7 +101,7 @@ For cross-language validation, clone the reference as described in
 [UPSTREAM.md](UPSTREAM.md), then run:
 
 ```sh
-python3 validation/compare.py
+moon run --target wasm validation/compare.mbtx
 ```
 
 This builds the unmodified pinned Rust library and the MoonBit JS export, then

@@ -48,5 +48,5 @@ jobs:
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s -- "${{ matrix.moonbit }}"
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
-      - run: python3 validation/compare.py
+      - run: moon run --target wasm validation/compare.mbtx
       - run: git diff --exit-code validation/results.json
