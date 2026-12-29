@@ -1,0 +1,434 @@
+----
+import {
+  "moonbitlang/core/argparse",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/bigint",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/path",
+  "moonbitlang/core/random",
+  "moonbitlang/core/string",
+}
+----
+
+///|
+let pin = "73975c9819efb4af2f3c6c1b44fa53f8c5742574"
+
+///|
+enum Expr {
+  Atom(String)
+  Bin(String, Expr, Expr)
+}
+
+///|
+fn generate(rng : @random.Rand, depth : Int32) -> Expr {
+  let atoms : ReadOnlyArray[String] = ["0", "0", "1", "1", "2", "x", "y", "z"]
+  if depth == 0 || rng.double() < 0.25 {
+    Atom(atoms[rng.int(limit=atoms.length())])
+  } else {
+    let op = if rng.int(limit=2) == 0 { "+" } else { "*" }
+    Bin(op, generate(rng, depth - 1), generate(rng, depth - 1))
+  }
+}
+
+///|
+fn Expr::show(self : Expr) -> String {
+  match self {
+    Atom(name) => name
+    Bin(op, a, b) => "(\{op} \{a.show()} \{b.show()})"
+  }
+}
+
+///|
+fn Expr::simplify(self : Expr) -> Expr {
+  match self {
+    Atom(_) => self
+    Bin(op, a, b) => {
+      let a = a.simplify()
+      let b = b.simplify()
+      if op == "+" {
+        match (a, b) {
+          (Atom("0"), _) => b
+          (_, Atom("0")) => a
+          _ => Bin(op, a, b)
+        }
+      } else {
+        match (a, b) {
+          (Atom("0"), _) | (_, Atom("0")) => Atom("0")
+          (Atom("1"), _) => b
+          (_, Atom("1")) => a
+          _ => Bin(op, a, b)
+        }
+      }
+    }
+  }
+}
+
+///|
+fn Expr::cost(self : Expr) -> Int32 {
+  match self {
+    Atom(_) => 1
+    Bin(_, a, b) => 1 + a.cost() + b.cost()
+  }
+}
+
+///|
+fn tokenize(text : StringView) -> Array[String] {
+  let tokens : Array[String] = []
+  let buf = StringBuilder()
+  let flush = () => {
+    if !buf.is_empty() {
+      tokens.push(buf.to_string())
+      buf.reset()
+    }
+  }
+  for ch in text {
+    match ch {
+      '(' => {
+        flush()
+        tokens.push("(")
+      }
+      ')' => {
+        flush()
+        tokens.push(")")
+      }
+      ' ' | '\t' | '\r' | '\n' => flush()
+      _ => buf.write_char(ch)
+    }
+  }
+  flush()
+  tokens
+}
+
+///|
+fn parse_expr(text : StringView) -> Expr raise {
+  let tokens = tokenize(text)
+  let mut idx = 0
+  fn next_token() -> String raise {
+    guard idx < tokens.length() else {
+      fail("unexpected end of expression: \{text}")
+    }
+    let tok = tokens[idx]
+    idx += 1
+    tok
+  }
+  fn parse_one() -> Expr raise {
+    let tok = next_token()
+    if tok != "(" {
+      return Atom(tok)
+    }
+    let op = next_token()
+    let a = parse_one()
+    let b = parse_one()
+    let close = next_token()
+    guard close == ")" else {
+      fail("expected ')' in expression '\{text}', got '\{close}'")
+    }
+    Bin(op, a, b)
+  }
+  let expr = parse_one()
+  guard idx == tokens.length() else {
+    fail("unexpected trailing token '\{tokens[idx]}' in expression '\{text}'")
+  }
+  expr
+}
+
+///|
+fn Expr::evaluate(
+  self : Expr,
+  x : @bigint.BigInt,
+  y : @bigint.BigInt,
+  z : @bigint.BigInt,
+) -> @bigint.BigInt raise {
+  match self {
+    Atom("x") => x
+    Atom("y") => y
+    Atom("z") => z
+    Atom(lit) => @string.parse_bigint(lit)
+    Bin("+", a, b) => a.evaluate(x, y, z) + b.evaluate(x, y, z)
+    Bin("*", a, b) => a.evaluate(x, y, z) * b.evaluate(x, y, z)
+    Bin(op, _, _) => fail("unexpected operator '\{op}'")
+  }
+}
+
+///|
+fn split_lines(text : String) -> Array[String] {
+  let normalized = text.replace_all(old="\r\n", new="\n")
+  let trimmed = match normalized.strip_suffix("\n") {
+    Some(rest) => rest
+    None => normalized[:]
+  }
+  if trimmed.is_empty() {
+    []
+  } else {
+    trimmed.split("\n").map(line => line.to_owned()).collect()
+  }
+}
+
+///|
+fn split_tab_once(line : String) -> (String, String) raise {
+  match line.find("\t") {
+    Some(idx) => (line[:idx].to_owned(), line[idx + 1:].to_owned())
+    None => fail("expected tab-separated output line, got '\{line}'")
+  }
+}
+
+///|
+async fn find_root() -> String {
+  let mut dir = @fs.realpath(".")
+  while true {
+    let moon_mod = @path.Path(dir).join(@path.Path("moon.mod")).to_string()
+    let rust_toml = @path.Path(dir)
+      .join(@path.Path("validation/rust/Cargo.toml"))
+      .to_string()
+    if @fs.exists(moon_mod) && @fs.exists(rust_toml) {
+      return dir
+    }
+    let parent = @path.Path(dir).dirname().to_string()
+    if parent == dir {
+      fail(
+        "could not locate repository root containing moon.mod and validation/rust/Cargo.toml",
+      )
+    }
+    dir = parent
+  }
+  dir
+}
+
+///|
+async fn run_capture(
+  program : String,
+  args : Array[String],
+  cwd : String,
+) -> String {
+  let result = @process.run(program, args, cwd~, stdout=Collect, accepted_exit_code=code => {
+    code == 0
+  })
+  result.stdout_text()
+}
+
+///|
+async fn run_checked(
+  program : String,
+  args : Array[String],
+  cwd : String,
+) -> Unit {
+  @process.run(program, args, cwd~, accepted_exit_code=code => code == 0)
+  |> ignore
+}
+
+///|
+async fn run_with_stdin(
+  program : String,
+  args : Array[String],
+  cwd : String,
+  input : String,
+) -> String {
+  let mut output = ""
+  @async.with_task_group(group => {
+    let child = @process.spawn(
+      group,
+      program,
+      args,
+      cwd~,
+      stdin=FeedFromParent,
+      stdout=Collect,
+      accepted_exit_code=code => code == 0,
+    )
+    group.spawn_bg(() => {
+      defer child.stdin.close()
+      child.stdin.text.write(input)
+    })
+    let reader = group.spawn(() => {
+      defer child.stdout.close()
+      child.stdout.text.read_all()
+    })
+    output = reader.wait()
+    let _ = child.wait()
+  })
+  output
+}
+
+///|
+fn build_cli() -> @argparse.Command {
+  @argparse.Command(
+    "compare.mbtx",
+    about="Seeded cross-language checks against pinned, unmodified Rust egg.",
+    options=[
+      @argparse.OptionArg(
+        "cases",
+        long="cases",
+        default_values=["512"],
+        about="Number of seeded expressions to check",
+      ),
+      @argparse.OptionArg(
+        "seed",
+        long="seed",
+        default_values=["20261015"],
+        about="PRNG seed for expression generation",
+      ),
+    ],
+    disable_help_subcommand=true,
+  )
+}
+
+///|
+fn summary_json(seed : Int64, case_count : Int32) -> Json {
+  let obj : Map[String, Json] = {
+    "seed": Json::number(seed.to_double(), repr=seed.to_string()),
+    "cases": Json::number(case_count.to_double(), repr=case_count.to_string()),
+    "reference": Json::string(pin),
+    "status": Json::string("passed"),
+    "checks": Json::array([
+      Json::string(
+        "Rust and MoonBit extracted costs equal independent normalizer",
+      ),
+      Json::string("extracted tree size matches reported cost"),
+      Json::string(
+        "input/output semantics agree for three variable assignments",
+      ),
+    ]),
+  }
+  Json::object(obj)
+}
+
+///|
+fn main {
+  let all_args = @env.args()
+  let argv = if all_args.is_empty() { all_args[:] } else { all_args[1:] }
+  let matches = match build_cli().parse_outcome(argv~, env={}) {
+    Help(text) => {
+      println(text.trim_end(char_set="\n"))
+      return
+    }
+    Version(text) => {
+      println(text.trim_end(char_set="\n"))
+      return
+    }
+    Failed(err) => fail(err.to_string())
+    Parsed(matches) => matches
+  }
+  let case_count = @string.parse_int(matches.values["cases"][0])
+  guard case_count >= 0 else { fail("--cases must be non-negative") }
+  let seed = @string.parse_int64(matches.values["seed"][0])
+
+  let root = find_root()
+  let ref_repo = @path.Path(root).join(@path.Path(".repos/egg")).to_string()
+  guard @fs.exists(ref_repo) else {
+    fail(
+      "reference checkout not found at \{ref_repo}; see UPSTREAM.md for setup instructions",
+    )
+  }
+  let head = run_capture("git", ["rev-parse", "HEAD"], ref_repo)
+    .trim()
+    .to_owned()
+  guard head == pin else {
+    fail("reference HEAD mismatch: expected \{pin}, got \{head}")
+  }
+  let status = run_capture("git", ["status", "--porcelain"], ref_repo)
+    .trim()
+    .to_owned()
+  guard status.is_empty() else { fail("reference must be unmodified") }
+
+  let rng = @random.Rand::pcg(seed.reinterpret_as_uint64(), 0UL)
+  let cases : Array[Expr] = Array::makei(case_count, _ => generate(rng, 4))
+  let source_buf = StringBuilder()
+  for expr in cases {
+    source_buf.write_string(expr.show())
+    source_buf.write_char('\n')
+  }
+  let source = source_buf.to_string()
+
+  run_checked(
+    "moon",
+    ["build", "--release", "--target", "js", "validation/bridge"],
+    root,
+  )
+  run_checked(
+    "cargo",
+    ["build", "--release", "--manifest-path", "validation/rust/Cargo.toml"],
+    root,
+  )
+
+  let rust_bin = if @async.platform is Windows {
+    "validation/rust/target/release/egg-reference-check.exe"
+  } else {
+    "validation/rust/target/release/egg-reference-check"
+  }
+  let targets : Array[(String, String, Array[String])] = [
+    ("moonbit", "node", ["validation/run.mjs"]),
+    ("rust", rust_bin, []),
+  ]
+  let outputs : Array[(String, Array[String])] = []
+  for target in targets {
+    let (name, program, args) = target
+    let raw = run_with_stdin(program, args, root, source)
+    let lines = split_lines(raw)
+    guard lines.length() == cases.length() else {
+      fail(
+        "\{name} produced \{lines.length()} lines, expected \{cases.length()}",
+      )
+    }
+    outputs.push((name, lines))
+  }
+
+  let assignments : ReadOnlyArray[
+    (@bigint.BigInt, @bigint.BigInt, @bigint.BigInt),
+  ] = [
+    (
+      @bigint.BigInt::from_int(0),
+      @bigint.BigInt::from_int(1),
+      @bigint.BigInt::from_int(2),
+    ),
+    (
+      @bigint.BigInt::from_int(-3),
+      @bigint.BigInt::from_int(4),
+      @bigint.BigInt::from_int(7),
+    ),
+    (
+      @bigint.BigInt::from_int(11),
+      @bigint.BigInt::from_int(-5),
+      @bigint.BigInt::from_int(0),
+    ),
+  ]
+  for i, expr in cases {
+    let expected = expr.simplify().cost()
+    for entry in outputs {
+      let (name, lines) = entry
+      let (measured_str, result_str) = split_tab_once(lines[i])
+      let measured = @string.parse_int(measured_str)
+      guard measured == expected else {
+        fail(
+          "cost mismatch for case \{i} (\{name}): expr=\{expr.show()}, expected=\{expected}, got=\{lines[i]}",
+        )
+      }
+      let result = parse_expr(result_str)
+      guard result.cost() == expected else {
+        fail(
+          "tree size mismatch for case \{i} (\{name}): expr=\{expr.show()}, expected=\{expected}, result=\{result_str}",
+        )
+      }
+      for values in assignments {
+        let (x, y, z) = values
+        guard expr.evaluate(x, y, z) == result.evaluate(x, y, z) else {
+          fail(
+            "semantic mismatch for case \{i} (\{name}): expr=\{expr.show()}, result=\{result_str}",
+          )
+        }
+      }
+    }
+  }
+
+  let summary = summary_json(seed, cases.length())
+  let results_path = @path.Path(root)
+    .join(@path.Path("validation/results.json"))
+    .to_string()
+  @fs.write_text(
+    results_path,
+    summary.stringify(indent=2) + "\n",
+    create_mode=CreateOrTruncate,
+  )
+  println(summary.stringify())
+}
