@@ -109,14 +109,16 @@ test "shared DAG extraction avoids exponential allocation" {
 }
 
 ///|
-test "panic querying a dirty graph is rejected" {
+#panic
+test "querying a dirty graph is rejected" {
   let graph = @egg.EGraph()
   ignore(graph.add(Node("x")))
   ignore(graph.total_size())
 }
 
 ///|
-test "panic invalid expression forward reference is rejected" {
+#panic
+test "invalid expression forward reference is rejected" {
   let expression : @egg.Expr[String] = Expr()
   ignore(expression.add(Node("f", children=[0])))
 }
