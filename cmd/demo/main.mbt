@@ -1,5 +1,5 @@
 ///|
-fn main raise {
+fn main {
   let graph = @egg.EGraph()
   let source = "(+ (* a b) (* a c))"
   let root = graph.add_expr(@egg.Expr::parse(source))
